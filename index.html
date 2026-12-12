@@ -317,7 +317,7 @@ table.hm.big thead th{font-size:12px;padding:8px 0}
 <div id="app">
 <div id="side">
   <div id="grab" role="button" aria-label="Drag to resize the list"><i></i></div>
-  <div class="verbar"><span>Four Seasons Map v1.24</span><button type="button" id="menubtn" class="linkbtn">Menu</button><span class="vbtns"><button type="button" id="lblbtn" class="linkbtn">Labels: On</button><button type="button" id="groupbtn" class="linkbtn">Grouping: Off</button><button type="button" id="themebtn" class="linkbtn">Theme: Auto</button><button type="button" id="sharebtn" class="linkbtn">Share</button><button type="button" id="relbtn" class="linkbtn" aria-expanded="false">Release notes</button></span></div>
+  <div class="verbar"><span>Four Seasons Map v1.25</span><button type="button" id="menubtn" class="linkbtn">Menu</button><span class="vbtns"><button type="button" id="lblbtn" class="linkbtn">Labels: On</button><button type="button" id="groupbtn" class="linkbtn">Grouping: Off</button><button type="button" id="themebtn" class="linkbtn">Theme: Auto</button><button type="button" id="sharebtn" class="linkbtn">Share</button><button type="button" id="relbtn" class="linkbtn" aria-expanded="false">Release notes</button></span></div>
   <div id="top">
     <h1>Four Seasons hotels and resorts</h1>
     <div class="srch"><input id="q" placeholder="Search by name" aria-label="Search by name"><button type="button" id="filterbtn" class="btn">Filters</button></div>
@@ -328,6 +328,7 @@ table.hm.big thead th{font-size:12px;padding:8px 0}
   <div class="tabs"><button type="button" id="tabl" class="tab on">Properties</button><button type="button" id="tabw" class="tab">Weather summary</button><button type="button" id="tabt" class="tab">Trip (0)</button></div>
   <div id="notes" hidden>
     <h3>Release notes</h3>
+    <h4>v1.25</h4><ul><li>Temperature fix: the monthly High was the single hottest hour on record for the month, which made warm months far too hot (Prague in July showed 37C). It now uses the average daily high, and a new Low column shows the average daily low, next to Avg. Weather scores that depend on the high are now more realistic. Climate data is reloaded once on first open.</li></ul>
     <h4>v1.24</h4><ul><li>New Overview link on every property (map popup, View all list and the Overview dialog itself): a short written summary of the hotel covering history, notable restaurants and amenities that make it distinctive. Written from general knowledge, so check the official site for current details.</li></ul>
     <h4>v1.23</h4><ul><li>Local midnight: the property popup, the View all list and the 12-month weather dialog now show when it is midnight at that property in Toronto time (EST or EDT, daylight saving handled automatically), for example "6:00 PM EST today (in 2h 5m)". Useful for midnight booking windows.</li></ul>
     <h4>v1.22</h4><ul><li>Trip tab: tap a stop to open its popup on the map (with the links and buttons), the same as in the Properties list. The numbered badges on the map open it too.</li></ul>
@@ -412,7 +413,8 @@ var MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
 var SKI={'Jackson Hole':1,'Vail':1,'Whistler':1,'Megeve':1};
 var wxOn=ls('fs_wx')===true,wxMonth=ls('fs_wxm'),wxMode=ls('fs_wxmode')||'comfort',units=ls('fs_units')||'C',skiMode=ls('fs_ski')||'comfort';
 if(!(wxMonth==='now'||(typeof wxMonth==='number'&&wxMonth>=0&&wxMonth<12)))wxMonth=new Date().getMonth();
-var clim=ls('fs_clim1')||{};
+var clim=ls('fs_clim2')||{};
+try{localStorage.removeItem('fs_clim1')}catch(e){}
 var fcast={},fcFail={},scoreMemo={},peakMemo={};
 var climState={loading:false,done:0,failed:0,total:0};
 var popOpen=false,openPaint=null;
@@ -499,12 +501,24 @@ function fetchT(u,ms){
   var ctl=(typeof AbortController!=='undefined')?new AbortController():null,t=ctl?setTimeout(function(){ctl.abort()},ms):null;
   return fetch(u,ctl?{signal:ctl.signal}:{}).then(function(r){if(t)clearTimeout(t);if(!r.ok)throw new Error('http '+r.status);return r.json()});
 }
+function climRow(p,k){return MON.map(function(m){var v=p[k]&&p[k][m];return (typeof v==='number'&&v>-900)?Math.round(v*10)/10:null})}
+function climUrl(d,par){return 'https://power.larc.nasa.gov/api/temporal/climatology/point?parameters='+par+'&community=ag&longitude='+d.lo+'&latitude='+d.la+'&format=json'}
 function fetchClim(d){
-  var u='https://power.larc.nasa.gov/api/temporal/climatology/point?parameters=T2M,T2M_MAX,PRECTOTCORR,RH2M&community=ag&longitude='+d.lo+'&latitude='+d.la+'&format=json';
-  return fetchT(u,30000).then(function(j){
-    var p=j&&j.properties&&j.properties.parameter;if(!p||!p.T2M_MAX)throw new Error('bad data');
-    function row(k){return MON.map(function(m){var v=p[k]&&p[k][m];return (typeof v==='number'&&v>-900)?Math.round(v*10)/10:null})}
-    return {hi:row('T2M_MAX'),mean:row('T2M'),rain:row('PRECTOTCORR'),rh:row('RH2M')};
+  /* Preferred: average of the DAILY high and low (T2M_MAX_AVG / T2M_MIN_AVG).
+     T2M_MAX alone is the single hottest hour of the month, which is far too high. */
+  return fetchT(climUrl(d,'T2M,T2M_MAX_AVG,T2M_MIN_AVG,PRECTOTCORR,RH2M'),30000).then(function(j){
+    var p=j&&j.properties&&j.properties.parameter;if(!p||!p.T2M_MAX_AVG||!p.T2M_MIN_AVG||!p.T2M)throw new Error('bad data');
+    var hi=climRow(p,'T2M_MAX_AVG');if(hi.every(function(x){return x==null}))throw new Error('empty');
+    return {hi:hi,lo:climRow(p,'T2M_MIN_AVG'),mean:climRow(p,'T2M'),rain:climRow(p,'PRECTOTCORR'),rh:climRow(p,'RH2M'),v:2};
+  }).catch(function(){
+    /* Fallback: scale the extremes back toward the mean (about 40 percent of the way). */
+    return fetchT(climUrl(d,'T2M,T2M_MAX,T2M_MIN,PRECTOTCORR,RH2M'),30000).then(function(j){
+      var p=j&&j.properties&&j.properties.parameter;if(!p||!p.T2M_MAX||!p.T2M)throw new Error('bad data');
+      var mean=climRow(p,'T2M'),mx=climRow(p,'T2M_MAX'),mn=climRow(p,'T2M_MIN');
+      var hi=mean.map(function(m,i){return (m==null||mx[i]==null)?null:Math.round((m+0.4*(mx[i]-m))*10)/10});
+      var lo=mean.map(function(m,i){return (m==null||mn[i]==null)?null:Math.round((m-0.4*(m-mn[i]))*10)/10});
+      return {hi:hi,lo:lo,mean:mean,rain:climRow(p,'PRECTOTCORR'),rh:climRow(p,'RH2M'),v:2,est:1};
+    });
   });
 }
 function loadClimate(){
@@ -520,7 +534,7 @@ function loadClimate(){
         fetchClim(d).then(function(o){clim[d.n]=o;climState.done++}).catch(function(){climState.failed++}).then(function(){
           active--;scoreMemo={};peakMemo={};
           if(climState.done+climState.failed>=climState.total){
-            climState.loading=false;ls('fs_clim1',clim);wxStatus();wxRefresh();if(openPaint)openPaint();
+            climState.loading=false;ls('fs_clim2',clim);wxStatus();wxRefresh();if(openPaint)openPaint();
           }else{
             if(Date.now()-lastRender>1500){lastRender=Date.now();wxStatus();wxRefresh(true)}
             next();
@@ -1305,7 +1319,7 @@ function fcHtml(n){
 }
 function ensureClim(d){
   if(clim[d.n])return Promise.resolve();
-  return fetchClim(d).then(function(o){clim[d.n]=o;scoreMemo={};peakMemo={};ls('fs_clim1',clim)});
+  return fetchClim(d).then(function(o){clim[d.n]=o;scoreMemo={};peakMemo={};ls('fs_clim2',clim)});
 }
 function renderWxModal(){
   if(wmIdx==null)return;
@@ -1318,10 +1332,10 @@ function renderWxModal(){
     h+='<div class="vd">'+verdictFor(d)+'</div>';
     h+='<p style="margin:6px 0">Best weather: <b>'+p.best.map(function(x){return MN[x]}).join(', ')+'</b>'+(off.length?'<br>Good weather, shoulder or low season: <b>'+off.join(', ')+'</b>':'')+'</p>';
     h+=chartSvg(n);
-    h+='<table class="wmt"><thead><tr><th>Month</th><th>High</th><th>Avg</th><th>Rain/day</th><th>Season</th><th>Score</th></tr></thead><tbody>';
+    h+='<table class="wmt"><thead><tr><th>Month</th><th>High</th><th>Low</th><th>Avg</th><th>Rain/day</th><th>Season</th><th>Score</th></tr></thead><tbody>';
     for(var m=0;m<12;m++){
       var sc=p.sc[m],rc=rainClass(c.rain[m]),sn=seasonOf(d,m);
-      h+='<tr'+(m===cur?' class="cur"':'')+'><td>'+MN[m]+'</td><td>'+(c.hi[m]==null?'-':tf(c.hi[m]))+'</td><td>'+(c.mean[m]==null?'-':tf(c.mean[m]))+'</td><td>'+(c.rain[m]==null?'-':c.rain[m].toFixed(1)+' mm<br><small>'+RAINL[rc]+'</small>')+'</td><td><span class="sp sp-'+sn+'">'+SEAS[sn].split(' ')[0]+'</span></td><td>'+(sc==null?'-':'<span class="wc" style="background:'+scColor(sc)+';color:'+scText(sc)+'">'+sc+'</span>')+'</td></tr>';
+      h+='<tr'+(m===cur?' class="cur"':'')+'><td>'+MN[m]+'</td><td>'+(c.hi[m]==null?'-':tf(c.hi[m]))+'</td><td>'+(!c.lo||c.lo[m]==null?'-':tf(c.lo[m]))+'</td><td>'+(c.mean[m]==null?'-':tf(c.mean[m]))+'</td><td>'+(c.rain[m]==null?'-':c.rain[m].toFixed(1)+' mm<br><small>'+RAINL[rc]+'</small>')+'</td><td><span class="sp sp-'+sn+'">'+SEAS[sn].split(' ')[0]+'</span></td><td>'+(sc==null?'-':'<span class="wc" style="background:'+scColor(sc)+';color:'+scText(sc)+'">'+sc+'</span>')+'</td></tr>';
     }
     h+='</tbody></table>';
   }
